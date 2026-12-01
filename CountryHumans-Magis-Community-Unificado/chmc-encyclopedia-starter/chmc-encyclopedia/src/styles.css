@@ -1555,3 +1555,37 @@ textarea {
     padding-left: 10px;
   }
 }
+
+.member-title-row {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 8px;
+}
+
+.status-pill {
+  display: inline-flex;
+  align-items: center;
+  padding: 2px 9px;
+  font-size: 12px;
+  font-weight: 600;
+  border: 1px solid var(--line);
+  border-radius: 999px;
+}
+
+.status-pill.online {
+  border-color: #3a8f5c;
+  color: #7ee2a8;
+  background: rgba(58, 143, 92, 0.16);
+}
+
+.status-pill.offline {
+  border-color: var(--line);
+  color: var(--muted);
+}
+
+.status-pill.blocked {
+  border-color: #b54545;
+  color: #ff9c9c;
+  background: rgba(181, 69, 69, 0.18);
+}
