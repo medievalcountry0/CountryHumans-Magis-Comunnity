@@ -39,6 +39,10 @@ type RichEditorProps = {
   onUploadImage: (file: File) => Promise<string>;
 };
 
+function isHtmlContent(text: string): boolean {
+  return /<\/?[a-z][\s\S]*>/i.test(text);
+}
+
 function textToDocument(text: string): JSONContent {
   const paragraphs = text.split(/\n{2,}/).map((part) => ({
     type: "paragraph",
@@ -92,7 +96,7 @@ export default function RichEditor({
       TableHeader,
       TableCell,
     ],
-    content: initialContent ?? textToDocument(initialText),
+    content: initialContent ?? (isHtmlContent(initialText) ? initialText : textToDocument(initialText)),
     onUpdate: ({ editor: currentEditor }) => {
       onChange(
         currentEditor.getJSON(),
@@ -111,7 +115,7 @@ export default function RichEditor({
     if (!editor) return;
 
     const content =
-      initialContent ?? textToDocument(initialText);
+      initialContent ?? (isHtmlContent(initialText) ? initialText : textToDocument(initialText));
 
     editor.commands.setContent(content, false);
   }, [editor, initialContent, initialText]);
