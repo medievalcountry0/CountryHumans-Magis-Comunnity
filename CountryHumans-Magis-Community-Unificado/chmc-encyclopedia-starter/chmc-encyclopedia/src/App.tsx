@@ -6,7 +6,7 @@ import {
   Moon, Sun, LogOut, Menu, X, Plus, Search, ChevronRight,
   FileText, ScrollText, FolderOpen, FolderPlus, Pencil, Trash2,
   ArrowUp, ArrowDown, LockKeyhole, ImagePlus, Eye, History,
-  RotateCcw, Save, Clock, Copy, Check, Database, Settings,
+  RotateCcw, Save, Clock, Copy, Check, Database, Settings, ChevronDown,
 } from "lucide-react";
 import { hasSupabaseConfig, supabase } from "./supabase";
 import RichEditor from "./RichEditor";
@@ -41,6 +41,14 @@ type EntryVersion = {
   summary: string | null;
   changed_by: string | null;
   changed_at: string;
+};
+
+type UserProfile = {
+  id: string;
+  email: string | null;
+  display_name: string | null;
+  role: Role;
+  created_at: string;
 };
 
 type SiteSettings = {
@@ -90,6 +98,11 @@ export default function App() {
   const [branchFilter, setBranchFilter] = useState("TODAS");
   const [parentId, setParentId] = useState<string | null>(null);
   const [viewingEntry, setViewingEntry] = useState<Entry | null>(null);
+  const [expandedIds, setExpandedIds] = useState<Record<string, boolean>>({});
+
+  function toggleExpand(id: string) {
+    setExpandedIds((prev) => ({ ...prev, [id]: !prev[id] }));
+  }
   const [copiedTemplate, setCopiedTemplate] = useState(false);
 
   const [showEditor, setShowEditor] = useState(false);
@@ -110,6 +123,10 @@ export default function App() {
   const [versions, setVersions] = useState<EntryVersion[]>([]);
   const [versionsLoading, setVersionsLoading] = useState(false);
   const [restoringVersion, setRestoringVersion] = useState<string | null>(null);
+
+  const [usersList, setUsersList] = useState<UserProfile[]>([]);
+  const [usersLoading, setUsersLoading] = useState(false);
+  const [userActionId, setUserActionId] = useState<string | null>(null);
 
   const canEdit = role === "admin" || role === "editor";
   const isAdmin = role === "admin";
@@ -283,9 +300,65 @@ export default function App() {
     setVersionsLoading(false);
   }
 
+  async function loadUsers() {
+    const client = supabase;
+    if (!client || !isAdmin) return;
+    setUsersLoading(true);
+    const { data, error } = await client
+      .from("profiles")
+      .select("id, email, display_name, role, created_at")
+      .order("created_at", { ascending: true });
+    if (error) {
+      setNotice("No se pudo cargar la lista de usuarios.");
+      setUsersList([]);
+    } else {
+      setUsersList((data ?? []) as UserProfile[]);
+    }
+    setUsersLoading(false);
+  }
+
+  async function updateUserRole(userId: string, newRole: Role) {
+    const client = supabase;
+    if (!client || !isAdmin || userActionId) return;
+    setUserActionId(userId);
+    const { error } = await client.from("profiles").update({ role: newRole }).eq("id", userId);
+    if (error) {
+      setNotice(`No se pudo actualizar el rol: ${error.message}`);
+    } else {
+      setNotice("Rol actualizado correctamente.");
+      await loadUsers();
+    }
+    setUserActionId(null);
+  }
+
+  async function deleteUserAccess(user: UserProfile) {
+    const client = supabase;
+    if (!client || !isAdmin || userActionId) return;
+    if (user.id === session?.user?.id) {
+      setNotice("No podés eliminar tu propia cuenta de administrador.");
+      return;
+    }
+    const label = user.email || user.display_name || user.id;
+    if (!window.confirm(`¿Eliminar definitivamente el acceso de "${label}"? Ya no podrá iniciar sesión en el Grimorio.`)) return;
+    setUserActionId(user.id);
+    const { error } = await client.rpc("admin_delete_user", { target_user_id: user.id });
+    if (error) {
+      setNotice(`No se pudo eliminar el acceso: ${error.message}`);
+    } else {
+      setNotice(`Acceso de "${label}" eliminado.`);
+      await loadUsers();
+    }
+    setUserActionId(null);
+  }
+
   useEffect(() => {
-    if (active === "admin" && isAdmin) loadVersions();
-    else setVersions([]);
+    if (active === "admin" && isAdmin) {
+      loadVersions();
+      loadUsers();
+    } else {
+      setVersions([]);
+      setUsersList([]);
+    }
   }, [active, isAdmin]);
 
   useEffect(() => {
@@ -722,8 +795,129 @@ export default function App() {
     setQuery("");
     setBranchFilter("TODAS");
     setViewingEntry(null);
+    setExpandedIds({});
     setMobileMenu(false);
     setNotice("");
+  }
+
+  const isAccordionModule = active === "lore" || active === "castas";
+
+  const filteredFlatEntries = useMemo(() => {
+    const term = query.trim().toLowerCase();
+    return entries
+      .filter((entry) => {
+        if (active === "castas" && branchFilter !== "TODAS" && entry.category !== branchFilter) {
+          return false;
+        }
+        if (!term) return false;
+        return (
+          entry.title.toLowerCase().includes(term) ||
+          (entry.summary ?? "").toLowerCase().includes(term) ||
+          (entry.category ?? "").toLowerCase().includes(term) ||
+          (entry.body ?? "").toLowerCase().includes(term)
+        );
+      })
+      .sort((a, b) => a.sort_order !== b.sort_order ? a.sort_order - b.sort_order : a.title.localeCompare(b.title));
+  }, [active, branchFilter, entries, query]);
+
+  function renderAccordionNode(entry: Entry, siblings: Entry[], depth: number, visited: Set<string>) {
+    if (visited.has(entry.id) || depth > 6) return null;
+    const nextVisited = new Set(visited);
+    nextVisited.add(entry.id);
+
+    const children = entries
+      .filter((item) => item.parent_id === entry.id)
+      .sort((a, b) => a.sort_order !== b.sort_order ? a.sort_order - b.sort_order : a.title.localeCompare(b.title));
+    const isOpen = Boolean(expandedIds[entry.id]);
+    const siblingIndex = siblings.findIndex((item) => item.id === entry.id);
+
+    return (
+      <div className={`accordion-item depth-${Math.min(depth, 3)}`} key={entry.id}>
+        <div
+          className={`accordion-header ${isOpen ? "open" : ""}`}
+          role="button"
+          tabIndex={0}
+          aria-expanded={isOpen}
+          onClick={() => toggleExpand(entry.id)}
+          onKeyDown={(e) => {
+            if (e.key === "Enter" || e.key === " ") {
+              e.preventDefault();
+              toggleExpand(entry.id);
+            }
+          }}
+        >
+          <div className="accordion-title-wrap">
+            <span className="accordion-chevron">
+              {isOpen ? <ChevronDown size={18} /> : <ChevronRight size={18} />}
+            </span>
+            <div>
+              <div className="entry-meta">
+                {entry.category && <span>{entry.category}</span>}
+                {children.length > 0 && (
+                  <span>{children.length} {children.length === 1 ? "apartado" : "apartados"}</span>
+                )}
+              </div>
+              <h3 className="accordion-title">{entry.title}</h3>
+              {!isOpen && entry.summary && <p className="accordion-preview">{entry.summary}</p>}
+            </div>
+          </div>
+
+          {canEdit && (
+            <div className="entry-actions accordion-actions" onClick={(e) => e.stopPropagation()}>
+              <button type="button" onClick={() => openNew(entry.id)} title="Añadir subapartado">
+                <FolderPlus size={15} /> + Subapartado
+              </button>
+              <button type="button" onClick={() => openEdit(entry)} title="Editar">
+                <Pencil size={15} /> Editar
+              </button>
+              <button type="button" onClick={() => moveEntry(entry, -1)} disabled={siblingIndex === 0} aria-label="Mover hacia arriba">
+                <ArrowUp size={15} />
+              </button>
+              <button type="button" onClick={() => moveEntry(entry, 1)} disabled={siblingIndex === siblings.length - 1} aria-label="Mover hacia abajo">
+                <ArrowDown size={15} />
+              </button>
+              {isAdmin && (
+                <button type="button" className="danger-action" onClick={() => deleteEntry(entry)} aria-label="Eliminar">
+                  <Trash2 size={15} />
+                </button>
+              )}
+            </div>
+          )}
+        </div>
+
+        {isOpen && (
+          <div className="accordion-panel">
+            {entry.summary && <p className="accordion-summary">{entry.summary}</p>}
+
+            {children.length > 0 ? (
+              <>
+                {entry.body?.trim() && (
+                  <div className="accordion-full-link">
+                    <button type="button" className="secondary-button" onClick={() => setViewingEntry(entry)}>
+                      <Eye size={15} /> Leer artículo completo de corrido
+                    </button>
+                  </div>
+                )}
+                <div className="accordion-children">
+                  {children.map((child) => renderAccordionNode(child, children, depth + 1, nextVisited))}
+                </div>
+                {canEdit && (
+                  <div className="accordion-add-child">
+                    <button type="button" className="secondary-button" onClick={() => openNew(entry.id)}>
+                      <Plus size={15} /> Añadir apartado dentro de "{entry.title}"
+                    </button>
+                  </div>
+                )}
+              </>
+            ) : entry.body?.trim() ? (
+              <div className="article-reader accordion-body-content" dangerouslySetInnerHTML={{ __html: entry.body }} />
+            ) : (
+              <p className="accordion-empty">Sin contenido redactado todavía.</p>
+            )}
+          </div>
+        )}
+      </div>
+    );
   }
 
   if (!hasSupabaseConfig || !supabase) {
@@ -865,6 +1059,58 @@ export default function App() {
                     </div>
                   </div>
 
+                  <div className="admin-block">
+                    <div className="section-head">
+                      <div>
+                        <h2><Users size={21} /> Usuarios con acceso</h2>
+                        <p>Integrantes habilitados para iniciar sesión, su rol y revocación de acceso.</p>
+                      </div>
+                      <button className="secondary-button" onClick={loadUsers} disabled={usersLoading}>
+                        <Clock size={16} /> Actualizar
+                      </button>
+                    </div>
+
+                    {usersLoading ? <div className="empty-state">Cargando usuarios...</div> :
+                      usersList.length === 0 ? <div className="empty-state">No hay usuarios registrados en profiles.</div> :
+                      <div className="version-list">
+                        {usersList.map((u) => {
+                          const isSelf = u.id === session?.user?.id;
+                          return (
+                            <article className="version-card" key={u.id}>
+                              <div className="version-info">
+                                <strong>{u.email || u.display_name || "Usuario sin correo visible"}</strong>
+                                <span>{u.display_name ? `${u.display_name} · ` : ""}{u.role === "admin" ? "Administrador" : u.role === "editor" ? "Editor" : "Lector (viewer)"}{isSelf ? " · (Tu cuenta)" : ""}</span>
+                                <small>Alta: {new Date(u.created_at).toLocaleString("es-AR")}</small>
+                              </div>
+                              <div className="user-row-actions">
+                                <select
+                                  aria-label={`Rol de ${u.email || u.id}`}
+                                  value={u.role}
+                                  disabled={isSelf || userActionId === u.id}
+                                  onChange={(e) => updateUserRole(u.id, e.target.value as Role)}
+                                >
+                                  <option value="viewer">Lector</option>
+                                  <option value="editor">Editor</option>
+                                  <option value="admin">Admin</option>
+                                </select>
+                                {!isSelf && (
+                                  <button
+                                    type="button"
+                                    className="secondary-button danger-button"
+                                    disabled={userActionId === u.id}
+                                    onClick={() => deleteUserAccess(u)}
+                                  >
+                                    <Trash2 size={15} /> {userActionId === u.id ? "Eliminando..." : "Eliminar acceso"}
+                                  </button>
+                                )}
+                              </div>
+                            </article>
+                          );
+                        })}
+                      </div>
+                    }
+                  </div>
+
                   <div className="version-history">
                     <div className="section-head">
                       <div><h2><History size={21} /> Historial de versiones</h2>
@@ -928,6 +1174,22 @@ export default function App() {
           ) : (
             <>
               {active === "fichas" && !parentId && (
+                <section className="ficha-rules-card">
+                  <p className="eyebrow">Lobby / Fichas — Normativa de Ingreso</p>
+                  <h2>¡Importante!</h2>
+                  <p className="ficha-important-alert">➤ Debes ser mayor de 17 años para ingresar a la comunidad.</p>
+                  <ol className="ficha-rules-list">
+                    <li><strong>Ingreso:</strong> Habla con cualquier administrador. Te explicará el funcionamiento de la comunidad, los personajes disponibles, la ficha y el plazo de entrega.</li>
+                    <li><strong>Ficha y reserva:</strong> Tienes 24 horas para entregar tu ficha. Si necesitas más tiempo, avisa a un administrador antes de que termine el plazo. Si no lo haces, la reserva del personaje se perderá. Los miembros antiguos pueden solicitar una extensión de hasta 48 horas.</li>
+                    <li><strong>Personajes:</strong> Cada miembro puede tener 2 personajes. Si mantienes buena actividad, la administración podrá autorizar un tercer personaje.</li>
+                    <li><strong>Aprobación:</strong> Tu ficha será revisada por un administrador. Solo podrás entrar a los grupos principales cuando haya sido aprobada.</li>
+                    <li><strong>Personajes permitidos:</strong> Solo se aceptan entidades geográficas reales (países, estados, ciudades, organizaciones, tribus antiguas, monarquías e imperios). No se permiten OC ni personajes de animes, caricaturas u otras franquicias. Personajes sólo fem y male.</li>
+                    <li><strong>Habilidades:</strong> Explica qué hace cada habilidad, sus limitaciones, cuánto dura (TD) y cuánto tarda en recargarse (CD). Deben ser equilibradas y adecuadas para un rol narrativo. (<strong>TD:</strong> turnos que la habilidad permanece activa · <strong>CD:</strong> turnos necesarios para volver a usarla).</li>
+                  </ol>
+                </section>
+              )}
+
+              {active === "fichas" && !parentId && (
                 <section className="ficha-template-card">
                   <div className="section-head">
                     <div>
@@ -974,20 +1236,83 @@ export default function App() {
                 )}
               </div>
 
+              {!(isAccordionModule && !parentId) && (
               <div className="breadcrumbs">
                 <button onClick={() => setParentId(null)}>{currentModule?.label}</button>
                 {ancestors.map((ancestor) => <span key={ancestor.id}><ChevronRight size={14} />
                   <button onClick={() => setParentId(ancestor.id)}>{ancestor.title}</button></span>)}
               </div>
+              )}
 
               {loading ? <div className="empty-state">Cargando contenido...</div> :
-                currentEntries.length === 0 ? <div className="empty-state">
+                isAccordionModule && !parentId ? (
+                  (query.trim() || (active === "castas" && branchFilter !== "TODAS")) ? (
+                    filteredFlatEntries.length === 0 ? (
+                      <div className="empty-state">
+                        <FolderOpen size={30} /><h3>No hay coincidencias</h3>
+                        <p>No encontramos apartados que coincidan con tu búsqueda o filtro.</p>
+                      </div>
+                    ) : (
+                      <div className="accordion-list">
+                        {filteredFlatEntries.map((entry) => renderAccordionNode(entry, filteredFlatEntries, 0, new Set()))}
+                      </div>
+                    )
+                  ) : currentEntries.length === 0 ? (
+                    <div className="empty-state">
+                      <FolderOpen size={30} /><h3>No hay apartados todavía</h3>
+                      <p>Todavía no se agregó contenido aquí.</p>
+                      {canEdit && <button className="primary-button" onClick={() => openNew()}>
+                        <Plus size={17} /> Crear primer apartado
+                      </button>}
+                    </div>
+                  ) : (
+                    <div className="accordion-list">
+                      {currentEntries.map((entry) => renderAccordionNode(entry, currentEntries, 0, new Set()))}
+                    </div>
+                  )
+                ) : currentEntries.length === 0 ? <div className="empty-state">
                   <FolderOpen size={30} /><h3>No hay apartados en este nivel</h3>
                   <p>{query || branchFilter !== "TODAS" ? "No encontramos coincidencias para tu búsqueda o filtro." : "Todavía no se agregó contenido aquí."}</p>
                   {canEdit && !query && branchFilter === "TODAS" && <button className="primary-button" onClick={() => openNew()}>
                     <Plus size={17} /> Crear primer apartado
                   </button>}
                 </div> :
+                active === "inicio" && !parentId ? (
+                <div className="inline-blocks-list">
+                  {currentEntries.map((entry) => {
+                    const childCount = entries.filter((item) => item.parent_id === entry.id).length;
+                    const siblingIndex = currentEntries.findIndex((item) => item.id === entry.id);
+                    return (
+                      <article className="inline-block-card" key={entry.id}>
+                        <div className="inline-block-head">
+                          <div>
+                            {entry.category && <p className="eyebrow">{entry.category}</p>}
+                            <h2>{entry.title}</h2>
+                          </div>
+                          {(canEdit || childCount > 0) && (
+                            <div className="entry-actions">
+                              {childCount > 0 && (
+                                <button onClick={() => setParentId(entry.id)}><FolderOpen size={15} /> Abrir apartados ({childCount})</button>
+                              )}
+                              {canEdit && <>
+                                <button onClick={() => openEdit(entry)}><Pencil size={15} /> Editar</button>
+                                <button onClick={() => moveEntry(entry, -1)} disabled={siblingIndex === 0} aria-label="Mover hacia arriba"><ArrowUp size={15} /></button>
+                                <button onClick={() => moveEntry(entry, 1)} disabled={siblingIndex === currentEntries.length - 1} aria-label="Mover hacia abajo"><ArrowDown size={15} /></button>
+                              </>}
+                              {isAdmin && <button className="danger-action" onClick={() => deleteEntry(entry)}><Trash2 size={15} /> Eliminar</button>}
+                            </div>
+                          )}
+                        </div>
+                        {entry.body ? (
+                          <div className="article-reader inline-block-body" dangerouslySetInnerHTML={{ __html: entry.body }} />
+                        ) : entry.summary ? (
+                          <p className="inline-block-summary">{entry.summary}</p>
+                        ) : null}
+                      </article>
+                    );
+                  })}
+                </div>
+                ) : (
                 <div className="entry-list">
                   {currentEntries.map((entry) => {
                     const childCount = entries.filter((item) => item.parent_id === entry.id).length;
@@ -1021,6 +1346,7 @@ export default function App() {
                     </article>;
                   })}
                 </div>
+                )
               }
             </>
           )}
