@@ -132,8 +132,8 @@ export default function App() {
   const isAdmin = role === "admin";
   const currentModule = modules.find((item) => item.key === active);
 
-  const casteBranches = useMemo(() => {
-    if (active !== "castas") return [];
+  const categoryFilters = useMemo(() => {
+    if (active !== "castas" && active !== "fichas") return [];
     const unique = Array.from(
       new Set(
         entries
@@ -148,7 +148,7 @@ export default function App() {
     return entries
       .filter((entry) => entry.parent_id === parentId)
       .filter((entry) => {
-        if (active === "castas" && branchFilter !== "TODAS") {
+        if ((active === "castas" || active === "fichas") && branchFilter !== "TODAS") {
           if (entry.category !== branchFilter) return false;
         }
         const term = query.trim().toLowerCase();
@@ -584,7 +584,7 @@ export default function App() {
     if (!canEdit) return;
     setEditing(null);
     setTitle("");
-    setCategory(active === "castas" && branchFilter !== "TODAS" ? branchFilter : "");
+    setCategory((active === "castas" || active === "fichas") && branchFilter !== "TODAS" ? branchFilter : "");
     setSummary("");
     setBody("");
     setContentJson(null);
@@ -1218,18 +1218,24 @@ export default function App() {
               <div className="toolbar">
                 <div className="search-box"><Search size={17} />
                   <input value={query} onChange={(event) => setQuery(event.target.value)}
-                    placeholder={active === "castas" ? "Buscar casta, símbolo, feromona o compatibilidad..." : "Buscar en este nivel..."} />
+                    placeholder={
+                      active === "castas"
+                        ? "Buscar casta, símbolo, feromona o compatibilidad..."
+                        : active === "fichas"
+                          ? "Buscar personaje, familia, reino o casta..."
+                          : "Buscar en este nivel..."
+                    } />
                 </div>
-                {active === "castas" && casteBranches.length > 1 && (
-                  <div className="branch-filters" role="group" aria-label="Filtrar por rama evolutiva">
-                    {casteBranches.map((branch) => (
+                {(active === "castas" || active === "fichas") && categoryFilters.length > 1 && (
+                  <div className="branch-filters" role="group" aria-label={active === "castas" ? "Filtrar por rama evolutiva" : "Filtrar por reino"}>
+                    {categoryFilters.map((cat) => (
                       <button
-                        key={branch}
+                        key={cat}
                         type="button"
-                        className={`branch-chip ${branchFilter === branch ? "active" : ""}`}
-                        onClick={() => setBranchFilter(branch)}
+                        className={`branch-chip ${branchFilter === cat ? "active" : ""}`}
+                        onClick={() => setBranchFilter(cat)}
                       >
-                        {branch === "TODAS" ? "Todas las ramas" : branch}
+                        {cat === "TODAS" ? (active === "castas" ? "Todas las ramas" : "Todos los reinos") : cat}
                       </button>
                     ))}
                   </div>
