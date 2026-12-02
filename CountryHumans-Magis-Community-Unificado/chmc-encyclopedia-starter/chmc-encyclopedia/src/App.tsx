@@ -48,8 +48,6 @@ type UserProfile = {
   email: string | null;
   display_name: string | null;
   role: Role;
-  is_blocked?: boolean;
-  last_seen_at?: string | null;
   created_at: string;
 };
 
@@ -86,10 +84,8 @@ export default function App() {
   const [password, setPassword] = useState("");
   const [authError, setAuthError] = useState("");
   const [role, setRole] = useState<Role | null>(null);
-  const [isBlocked, setIsBlocked] = useState(false);
   const [roleLoading, setRoleLoading] = useState(false);
   const [roleError, setRoleError] = useState("");
-  const [onlineUserIds, setOnlineUserIds] = useState<Record<string, boolean>>({});
 
   const [siteSettings, setSiteSettings] = useState<SiteSettings>(DEFAULT_SITE_SETTINGS);
   const [settingsForm, setSettingsForm] = useState<SiteSettings>(DEFAULT_SITE_SETTINGS);
@@ -203,65 +199,22 @@ export default function App() {
       setRoleLoading(true);
       setRoleError("");
       const { data, error } = await client!
-        .from("profiles").select("role, is_blocked")
+        .from("profiles").select("role")
         .eq("id", session.user.id).maybeSingle();
       if (cancelled) return;
       if (error) {
         setRole(null);
-        setIsBlocked(false);
         setRoleError("No se pudieron consultar tus permisos.");
       } else if (data?.role === "admin" || data?.role === "editor" || data?.role === "viewer") {
         setRole(data.role);
-        setIsBlocked(Boolean(data.is_blocked));
-        client!.from("profiles").update({ last_seen_at: new Date().toISOString() }).eq("id", session.user.id).then(() => {});
       } else {
         setRole(null);
-        setIsBlocked(false);
         setRoleError("Tu cuenta todavía no tiene un rol asignado.");
       }
       setRoleLoading(false);
     }
     loadRole();
     return () => { cancelled = true; };
-  }, [session]);
-
-
-  useEffect(() => {
-    const client = supabase;
-    if (!client || !session?.user?.id) {
-      setOnlineUserIds({});
-      return;
-    }
-    const channel = client.channel("grimorio-online", {
-      config: { presence: { key: session.user.id } },
-    });
-
-    const syncPresence = () => {
-      const state = channel.presenceState();
-      const activeMap: Record<string, boolean> = {};
-      Object.keys(state).forEach((key) => {
-        activeMap[key] = true;
-      });
-      setOnlineUserIds(activeMap);
-    };
-
-    channel
-      .on("presence", { event: "sync" }, syncPresence)
-      .on("presence", { event: "join" }, syncPresence)
-      .on("presence", { event: "leave" }, syncPresence)
-      .subscribe(async (status) => {
-        if (status === "SUBSCRIBED") {
-          await channel.track({
-            user_id: session.user.id,
-            email: session.user.email,
-            online_at: new Date().toISOString(),
-          });
-        }
-      });
-
-    return () => {
-      channel.unsubscribe();
-    };
   }, [session]);
 
   async function loadSiteSettings() {
@@ -353,7 +306,7 @@ export default function App() {
     setUsersLoading(true);
     const { data, error } = await client
       .from("profiles")
-      .select("id, email, display_name, role, is_blocked, last_seen_at, created_at")
+      .select("id, email, display_name, role, created_at")
       .order("created_at", { ascending: true });
     if (error) {
       setNotice("No se pudo cargar la lista de usuarios.");
@@ -373,28 +326,6 @@ export default function App() {
       setNotice(`No se pudo actualizar el rol: ${error.message}`);
     } else {
       setNotice("Rol actualizado correctamente.");
-      await loadUsers();
-    }
-    setUserActionId(null);
-  }
-
-  async function toggleBlockUser(user: UserProfile) {
-    const client = supabase;
-    if (!client || !isAdmin || userActionId) return;
-    if (user.id === session?.user?.id) {
-      setNotice("No podés restringir tu propia cuenta de administrador.");
-      return;
-    }
-    const nextBlocked = !Boolean(user.is_blocked);
-    setUserActionId(user.id);
-    const { error } = await client
-      .from("profiles")
-      .update({ is_blocked: nextBlocked })
-      .eq("id", user.id);
-    if (error) {
-      setNotice(`No se pudo actualizar la restricción: ${error.message}`);
-    } else {
-      setNotice(nextBlocked ? "Usuario restringido." : "Acceso habilitado nuevamente.");
       await loadUsers();
     }
     setUserActionId(null);
@@ -871,25 +802,14 @@ export default function App() {
 
   const isAccordionModule = active === "lore" || active === "castas";
 
-  function formatFilterLabel(cat: string) {
-    if (cat === "TODAS") return active === "castas" ? "Todas las castas" : "Todos los reinos";
-    const clean = cat.replace(/\s*\([^)]*\)/g, "").trim();
-    if (active === "castas") {
-      if (clean.toLowerCase().startsWith("rama ")) {
-        return "Casta " + clean.slice(5).trim();
-      }
-    }
-    return clean;
-  }
-
   const filteredFlatEntries = useMemo(() => {
     const term = query.trim().toLowerCase();
-    if (!term) return [];
     return entries
       .filter((entry) => {
-        if ((active === "castas" || active === "fichas") && branchFilter !== "TODAS" && entry.category !== branchFilter) {
+        if (active === "castas" && branchFilter !== "TODAS" && entry.category !== branchFilter) {
           return false;
         }
+        if (!term) return false;
         return (
           entry.title.toLowerCase().includes(term) ||
           (entry.summary ?? "").toLowerCase().includes(term) ||
@@ -1025,16 +945,6 @@ export default function App() {
     </main></div>;
   }
 
-  if (isBlocked) {
-    return <div className="app"><main className="login-panel">
-      <div className="brand-mark"><LockKeyhole size={30} /></div>
-      <p className="eyebrow">{siteSettings.site_subtitle}</p>
-      <h1>Acceso restringido</h1>
-      <p>Tu cuenta fue restringida por la administración de {siteSettings.site_title}.</p>
-      <button className="secondary-button" onClick={signOut}>Cerrar sesión</button>
-    </main></div>;
-  }
-
   return (
     <div className={`app ${dark ? "" : "light"}`}>
       <header className="topbar">
@@ -1152,36 +1062,25 @@ export default function App() {
                   <div className="admin-block">
                     <div className="section-head">
                       <div>
-                        <h2><Users size={21} /> Miembros y estado de conexión</h2>
-                        <p>Controlá quién está conectado en tiempo real, su rol, restricciones y borrado.</p>
+                        <h2><Users size={21} /> Usuarios con acceso</h2>
+                        <p>Integrantes habilitados para iniciar sesión, su rol y revocación de acceso.</p>
                       </div>
                       <button className="secondary-button" onClick={loadUsers} disabled={usersLoading}>
                         <Clock size={16} /> Actualizar
                       </button>
                     </div>
 
-                    {usersLoading ? <div className="empty-state">Cargando miembros...</div> :
-                      usersList.length === 0 ? <div className="empty-state">No hay miembros registrados en profiles.</div> :
+                    {usersLoading ? <div className="empty-state">Cargando usuarios...</div> :
+                      usersList.length === 0 ? <div className="empty-state">No hay usuarios registrados en profiles.</div> :
                       <div className="version-list">
                         {usersList.map((u) => {
                           const isSelf = u.id === session?.user?.id;
-                          const isOnline = Boolean(onlineUserIds[u.id]);
-                          const blocked = Boolean(u.is_blocked);
                           return (
                             <article className="version-card" key={u.id}>
                               <div className="version-info">
-                                <div className="member-title-row">
-                                  <strong>{u.email || u.display_name || "Usuario sin correo visible"}</strong>
-                                  <span className={`status-pill ${isOnline ? "online" : "offline"}`}>
-                                    {isOnline ? "Activo" : "Inactivo"}
-                                  </span>
-                                  {blocked && <span className="status-pill blocked">Restringido</span>}
-                                </div>
+                                <strong>{u.email || u.display_name || "Usuario sin correo visible"}</strong>
                                 <span>{u.display_name ? `${u.display_name} · ` : ""}{u.role === "admin" ? "Administrador" : u.role === "editor" ? "Editor" : "Lector (viewer)"}{isSelf ? " · (Tu cuenta)" : ""}</span>
-                                <small>
-                                  Alta: {new Date(u.created_at).toLocaleString("es-AR")}
-                                  {u.last_seen_at ? ` · Última conexión: ${new Date(u.last_seen_at).toLocaleString("es-AR")}` : ""}
-                                </small>
+                                <small>Alta: {new Date(u.created_at).toLocaleString("es-AR")}</small>
                               </div>
                               <div className="user-row-actions">
                                 <select
@@ -1195,24 +1094,14 @@ export default function App() {
                                   <option value="admin">Admin</option>
                                 </select>
                                 {!isSelf && (
-                                  <>
-                                    <button
-                                      type="button"
-                                      className="secondary-button"
-                                      disabled={userActionId === u.id}
-                                      onClick={() => toggleBlockUser(u)}
-                                    >
-                                      <LockKeyhole size={15} /> {blocked ? "Habilitar" : "Restringir"}
-                                    </button>
-                                    <button
-                                      type="button"
-                                      className="secondary-button danger-button"
-                                      disabled={userActionId === u.id}
-                                      onClick={() => deleteUserAccess(u)}
-                                    >
-                                      <Trash2 size={15} /> {userActionId === u.id ? "Procesando..." : "Borrar"}
-                                    </button>
-                                  </>
+                                  <button
+                                    type="button"
+                                    className="secondary-button danger-button"
+                                    disabled={userActionId === u.id}
+                                    onClick={() => deleteUserAccess(u)}
+                                  >
+                                    <Trash2 size={15} /> {userActionId === u.id ? "Eliminando..." : "Eliminar acceso"}
+                                  </button>
                                 )}
                               </div>
                             </article>
@@ -1346,7 +1235,7 @@ export default function App() {
                         className={`branch-chip ${branchFilter === cat ? "active" : ""}`}
                         onClick={() => setBranchFilter(cat)}
                       >
-                        {formatFilterLabel(cat)}
+                        {cat === "TODAS" ? (active === "castas" ? "Todas las ramas" : "Todos los reinos") : cat}
                       </button>
                     ))}
                   </div>
@@ -1363,7 +1252,7 @@ export default function App() {
 
               {loading ? <div className="empty-state">Cargando contenido...</div> :
                 isAccordionModule && !parentId ? (
-                  query.trim() ? (
+                  (query.trim() || (active === "castas" && branchFilter !== "TODAS")) ? (
                     filteredFlatEntries.length === 0 ? (
                       <div className="empty-state">
                         <FolderOpen size={30} /><h3>No hay coincidencias</h3>
